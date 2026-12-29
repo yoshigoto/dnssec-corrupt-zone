@@ -11,6 +11,8 @@ success.algorithm.dnssec-check.jp.	IN	SOA	ns.dnssec-check.jp.	root.dnssec-check.
 ;
 www		IN	A	160.16.207.148
 		IN	AAAA	2001:e42:102:1805:160:16:207:148
+www2		IN	A	133.242.203.155
+		IN	AAAA	2401:2500:102:1211:133:242:203:155
 a		IN	A	160.16.207.148
 aaaa		IN	AAAA	2001:e42:102:1805:160:16:207:148
 corrupted	IN	A	160.16.207.148

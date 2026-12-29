@@ -10,6 +10,7 @@ optout.mismatch.nsec3.algorithm.dnssec-check.jp.	IN	SOA	ns.dnssec-check.jp.	root
 		IN	NS	ns3.dnssec-check.jp.
 ;
 www		IN	A	160.16.207.148
+www2		IN	A	133.242.203.155
 ;
 ; Unsigned delegation: no DS and no matching NSEC3 owner.
 unsigned	IN	NS	ns.dnssec-check.jp.
