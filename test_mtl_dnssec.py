@@ -149,14 +149,20 @@ class MtlDnssecTests(unittest.TestCase):
             check_origin=False,
         )
 
-    def sign_zone(self, mode: str = "success") -> None:
+    def sign_zone(
+        self, mode: str = "success", zone: dns.zone.Zone | None = None
+    ) -> None:
         corrupt_zone.sign_zone_with_ldns_keys(
-            self.zone, self.zone_file, self.key_directory, mode
+            zone if zone is not None else self.zone,
+            self.zone_file,
+            self.key_directory,
+            mode,
         )
 
-    def assert_mtl_signatures_valid(self) -> None:
+    def assert_mtl_signatures_valid(self, zone: dns.zone.Zone | None = None) -> None:
+        zone = zone if zone is not None else self.zone
         found = 0
-        for owner, node in self.zone.nodes.items():
+        for owner, node in zone.nodes.items():
             absolute_owner = owner.derelativize(ORIGIN)
             for rrsig_set in node.rdatasets:
                 if rrsig_set.rdtype != dns.rdatatype.RRSIG:
@@ -167,9 +173,10 @@ class MtlDnssecTests(unittest.TestCase):
                     found += 1
                     rrset = node.get_rdataset(IN, rrsig.type_covered)
                     self.assertIsNotNone(rrset)
+                    self.assertEqual(rrsig_set.ttl, rrset.ttl)
                     dnskey = next(
                         key
-                        for key in node_rdatasets(self.zone, ORIGIN, dns.rdatatype.DNSKEY)
+                        for key in node_rdatasets(zone, ORIGIN, dns.rdatatype.DNSKEY)
                         if dns.dnssec.key_id(key) == rrsig.key_tag
                     )
                     self.assertTrue(
@@ -178,6 +185,31 @@ class MtlDnssecTests(unittest.TestCase):
                         f"for {dns.rdatatype.to_text(rrsig.type_covered)}",
                     )
         self.assertGreater(found, 0)
+
+    def test_signing_includes_delegation_nsec_and_preserves_rrsig_ttl(self) -> None:
+        zone = dns.zone.from_text(
+            "@ 300 IN SOA ns.example. hostmaster.example. 1 3600 600 86400 300\n"
+            "@ 300 IN NS ns.example.\n"
+            "ns 300 IN A 192.0.2.53\n"
+            "child 300 IN NS ns.child.example.\n"
+            "child 300 IN DS 12345 19 2 "
+            "0000000000000000000000000000000000000000000000000000000000000000\n"
+            "ns.child 300 IN A 192.0.2.54\n",
+            origin=ORIGIN,
+            relativize=True,
+            check_origin=False,
+        )
+        corrupt_zone.generate_nsec_records(zone)
+        self.sign_zone(zone=zone)
+
+        self.assert_mtl_signatures_valid(zone)
+        delegation_rrsigs = zone.get_rdataset(
+            dns.name.from_text("child", ORIGIN),
+            dns.rdatatype.RRSIG,
+            dns.rdatatype.NSEC,
+        )
+        self.assertIsNotNone(delegation_rrsigs)
+        self.assertTrue(any(rrsig.algorithm == 19 for rrsig in delegation_rrsigs))
 
     def test_signing_uses_algorithm_19_mtl_signatures(self) -> None:
         self.sign_zone()

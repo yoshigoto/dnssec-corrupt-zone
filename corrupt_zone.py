@@ -472,7 +472,10 @@ def mtl_rrsets_for_key(
         for rdataset in node.rdatasets:
             if rdataset.rdclass != IN or rdataset.rdtype == dns.rdatatype.RRSIG:
                 continue
-            if is_delegation and rdataset.rdtype != dns.rdatatype.DS:
+            if is_delegation and rdataset.rdtype not in {
+                dns.rdatatype.DS,
+                dns.rdatatype.NSEC,
+            }:
                 continue
             is_keyset = rdataset.rdtype in keyset_types
             if is_keyset != bool(key.flags & 0x0001):
@@ -505,9 +508,12 @@ def sign_mtl_zone(
         node = zone.get_node(owner)
         if node is None:
             raise ValueError(f"署名対象のゾーンノードがありません: {owner}")
-        node.find_rdataset(
+        rrsig_set = node.find_rdataset(
             IN, dns.rdatatype.RRSIG, signature.type_covered, create=True
-        ).add(signature)
+        )
+        if not rrsig_set:
+            rrsig_set.ttl = signature.original_ttl
+        rrsig_set.add(signature)
         changed += 1
     return changed
 
