@@ -167,7 +167,7 @@ if command == "python-stub":
             str(self.template_directory),
         )
         commands = self.commands()
-        self.assertEqual(len(commands), 15)
+        self.assertEqual(len(commands), 18)
         self.assert_python_origins(commands)
         self.assertEqual(
             {arguments[arguments.index("-m") + 1] for _, arguments in commands},
@@ -178,7 +178,7 @@ if command == "python-stub":
         self.prepare_child_zones()
         self.run_script("dnssec_sign_child_zones.sh", BASE_ZONE_FILE)
         commands = self.commands()
-        self.assertEqual(len(commands), 54)
+        self.assertEqual(len(commands), 61)
         self.assert_signing_keys(commands)
 
     def test_make_error_zonefiles_replaces_all_algorithm_occurrences(self) -> None:
@@ -199,6 +199,7 @@ if command == "python-stub":
 
         for algorithm in (
             "rsasha256", "ecdsap256sha256", "ed25519", "ed448", "mldsa44",
+            "mtlmldsa44",
         ):
             zone_file = output_directory / f"success.{algorithm}.{BASE_ZONE_FILE}"
             contents = zone_file.read_text()
@@ -573,6 +574,53 @@ if command == "python-stub":
         self.assertIn("DS records added: 1", ds_result.stdout)
         self.assertIn(f"IN DS {ds.to_text()}", parent_zone_path.read_text())
 
+    def test_mtl_mldsa_keygen_creates_algorithm_19_keys_and_ds(self) -> None:
+        origin = dns.name.from_text("mtlmldsa.example.test.")
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPTS / "dnssec_mldsa_keygen.py"),
+                origin.to_text(),
+                "--algorithm",
+                "19",
+                "--key-directory",
+                str(self.key_directory),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        key_files = sorted(self.key_directory.glob("*.key"))
+        self.assertEqual(len(key_files), 2)
+        ds_files = sorted(self.key_directory.glob("*.ds"))
+        self.assertEqual(len(ds_files), 1)
+        dnskeys = {}
+        for key_file in key_files:
+            zone = dns.zone.from_file(
+                str(key_file), origin=origin, relativize=False, check_origin=False
+            )
+            dnskey = zone.get_rdataset(origin, dns.rdatatype.DNSKEY)[0]
+            self.assertEqual(dnskey.algorithm, 19)
+            self.assertEqual(
+                key_file.name,
+                f"K{origin.to_text()[:-1]}.+019+{dns.dnssec.key_id(dnskey):05d}.key",
+            )
+            private_path = key_file.with_suffix(".private")
+            private_text = private_path.read_text(encoding="ascii")
+            self.assertIn("Algorithm: 19 (MTLMLDSA44)", private_text)
+            private_key = corrupt_zone.load_private_key(private_path)
+            self.assertEqual(private_key.public_key().public_bytes_raw(), dnskey.key)
+            self.assertEqual(stat.S_IMODE(private_path.stat().st_mode), 0o600)
+            dnskeys[dnskey.flags] = dnskey
+
+        self.assertEqual(set(dnskeys), {256, 257})
+        ds_zone = dns.zone.from_file(
+            str(ds_files[0]), origin=origin, relativize=False, check_origin=False
+        )
+        ds = ds_zone.get_rdataset(origin, dns.rdatatype.DS)[0]
+        self.assertEqual(ds, dns.dnssec.make_ds(origin, dnskeys[257], "SHA256"))
+
     def test_generate_error_zones_preserves_parent_and_child_origins(self) -> None:
         self.prepare_child_zones()
         caller_directory = self.work_directory / "caller"
@@ -597,7 +645,7 @@ if command == "python-stub":
         )
         self.assertLess(parent_contents.index(" IN DS "), parent_contents.index("; EOF"))
         commands = self.commands()
-        self.assertEqual(len(commands), 122)
+        self.assertEqual(len(commands), 135)
         self.assert_python_origins(commands)
         self.assert_signing_keys(commands)
         for prefix in (

@@ -2,7 +2,7 @@
 
 DNSSEC ゾーンファイルを検証用に加工する Python スクリプトです。親ゾーンの `DS` や、子ゾーンの `DNSKEY`、否定応答に使う NSEC/NSEC3 を意図的に不整合にします。加工したゾーンは、[DNSSEC 委任状態検証ツール](https://www.on-link.jp/dnssec-validator/)で検証できます。
 
-このツールは NSD を再読み込みしません。`--sign-zone` を指定すると、ldns 互換形式の鍵ファイルを使って dnspython でゾーンに署名します。署名後に加工するモードでは、対象レコードを変更します。`nsec-*` モードでは、変更した NSEC/NSEC3 RRset の RRSIG だけを、指定した ZSK または `--key-directory` から選んだ ZSK で再生成します。出力したゾーンファイルを NSD に読み込ませてください。
+このツールは NSD を再読み込みしません。`--sign-zone` を指定すると、ldns 互換形式の鍵ファイルを使ってゾーンに署名します。通常のアルゴリズムには dnspython、MTL-ML-DSA-44 (19) には draft-07 の MTL 署名処理を使います。署名後に加工するモードでは、対象レコードを変更します。`nsec-*` モードでは、変更した NSEC/NSEC3 RRset の RRSIG だけを、指定した ZSK または `--key-directory` から選んだ ZSK で再生成します。出力したゾーンファイルを NSD に読み込ませてください。
 
 本ツールで作成したドメイン名の一覧は、[DNSSEC 信頼の連鎖確認ページ](https://www.dnssec-check.jp/)で公開しています。
 
@@ -11,6 +11,7 @@ DNSSEC ゾーンファイルを検証用に加工する Python スクリプト�
 - Python 3.11 以降
 - `dnspython` 2.9 以降、3 未満
 - `cryptography` 47 以降
+- `pycryptodome` 3.23 以降（MTL-ML-DSA-44 の cSHAKE128）
 - 親ゾーンと子ゾーンのファイル（用途に応じて署名済み、または未署名）
 - 任意: `ldns-keygen`（実鍵を使う一部のテスト）、`ldns-verify-zone`（独立したゾーン検証）
 
@@ -42,7 +43,7 @@ uv pip install --python .venv/bin/python -r requirements.txt
 | `--mode`, `-m` | 後述する検証ケース |
 | `--target-name`, `-t` | 加工対象の名前（`ds-*`、`nsec-*`、`a-rrsig-corrupt` では必須）。`www` のような相対名は `--origin` を基準に解決し、末尾に `.` がある名前は絶対名として扱います |
 | `--target-type` | 型ビットマップ不整合モードで追加する問い合わせ型（既定値: `A`） |
-| `--zsk-private-key` | `nsec-*` モードで変更した NSEC/NSEC3 RRset を再署名する ZSK の `.private` ファイル。対応アルゴリズムは RSASHA256 (8)、ECDSAP256SHA256 (13)、ED25519 (15)、ED448 (16)、MLDSA44 (18) です。省略時は `--key-directory` から自動選択します |
+| `--zsk-private-key` | `nsec-*` モードで変更した NSEC/NSEC3 RRset を再署名する ZSK の `.private` ファイル。対応アルゴリズムは RSASHA256 (8)、ECDSAP256SHA256 (13)、ED25519 (15)、ED448 (16)、MLDSA44 (18)、MTL-ML-DSA-44 (19) です。省略時は `--key-directory` から自動選択します |
 | `--key-directory`, `-k` | ldns 互換形式の KSK/ZSK 鍵ファイルがあるディレクトリ。入力ファイル名から末尾の `.signed`、次に `.zone` を除いた名前を `<zone>` として `K<zone>.+<algorithm>+<keytag>.key` を探し、DNSKEY フラグ 257 を KSK、256 を ZSK として選びます。秘密鍵には同じベース名の `.private` ファイルを使います |
 | `--sign-zone` | dnspython でゾーンに署名します。`ds-keytag-mismatch` と `ds-hash-mismatch` は署名前に加工し、`ds-rrsig-corrupt`、`dnskey-rrsig-*`、`nsec-*` は署名後に加工します |
 | `--sign-only` | `--sign-zone` と署名後加工モードを併用し、署名だけを行います。署名済みファイルを保存し、別工程で加工する場合に使います |
@@ -50,6 +51,21 @@ uv pip install --python .venv/bin/python -r requirements.txt
 | `--nsec3-salt` | `nsec3-* --sign-zone` で使う偶数桁の16進 salt（最大255バイト）。省略時は既存の `NSEC3PARAM` の値を使い、なければ salt なしにします。salt なしを明示する場合は空文字列を指定します |
 
 出力先ディレクトリは、存在しない場合に作成します。対象レコードが見つからない場合はエラー終了し、新しい出力ファイルは作成しません。
+
+## MTL-ML-DSA-44 (アルゴリズム19)
+
+鍵生成スクリプトは既定ではアルゴリズム18を生成します。アルゴリズム19のKSK/ZSKとKSKのDSを作るには `--algorithm 19` を指定します。
+
+```sh
+.venv/bin/python scripts/dnssec_mldsa_keygen.py example.test \
+  --algorithm 19 --key-directory /path/to/keys
+.venv/bin/python corrupt_zone.py \
+  --input example.test.zone --output example.test.zone.signed \
+  --origin example.test. --mode success \
+  --key-directory /path/to/keys --sign-zone
+```
+
+アルゴリズム19の署名は [draft-kaizer-dnsop-ml-dsa-mtl-dnssec-07](https://datatracker.ietf.org/doc/draft-kaizer-dnsop-ml-dsa-mtl-dnssec/) に基づきます。KSKとZSKは別々のMTL seriesとして署名し、各RRSIGに完全なsigned ladderを含めます。既存の `dnskey-rrsig-corrupt`、`a-rrsig-corrupt`、NSEC/NSEC3加工モードでもアルゴリズム19の署名を壊す、または変更対象の denial RRset の署名を再生成できます。
 
 SOA の Serial は入力値を保持し、このツールでは変更しません。AXFR/IXFR などで Serial の更新が必要な場合は、署名前にテンプレートまたはゾーン更新処理で変更してください。
 
@@ -76,7 +92,7 @@ SOA の Serial は入力値を保持し、このツールでは変更しませ�
 
 DS 関連モードは親ゾーンを、`DNSKEY`・`A`・NSEC/NSEC3 関連モードは子ゾーンを対象にします。同じ委任先の複数の失敗パターンを作る場合は、毎回、正常なゾーンから始めてください。署名の前後どちらで加工するかはモードによって異なります。
 
-署名済みゾーンに `nsec-*` モードを実行すると、変更した NSEC/NSEC3 RRset の RRSIG だけを再生成します。再署名には `--zsk-private-key` で指定した ZSK、または `--key-directory` から選んだ ZSK を使います。`--sign-zone` を指定した場合は、ゾーンに署名してから対象を加工し、同じく変更した RRset だけを再署名します。`--key-directory` を使う場合は、対応アルゴリズム（RSASHA256、ECDSAP256SHA256、ED25519、ED448、MLDSA44）の `.key` と `.private` を同じディレクトリに置いてください。MLDSA44 の `.private` は、32 バイトの seed を Base64 化した `PrivateKey:` を含む形式です。MLDSA44 の DNSSEC 対応は、アルゴリズム番号 18 を定める [IETF Internet-Draft](https://datatracker.ietf.org/doc/draft-westerbaan-dnssec-mldsa/) に基づきます。
+署名済みゾーンに `nsec-*` モードを実行すると、変更した NSEC/NSEC3 RRset の RRSIG だけを再生成します。再署名には `--zsk-private-key` で指定した ZSK、または `--key-directory` から選んだ ZSK を使います。`--sign-zone` を指定した場合は、ゾーンに署名してから対象を加工し、同じく変更した RRset だけを再署名します。`--key-directory` を使う場合は、対応アルゴリズム（RSASHA256、ECDSAP256SHA256、ED25519、ED448、MLDSA44、MTLMLDSA44）の `.key` と `.private` を同じディレクトリに置いてください。両 ML-DSA アルゴリズムの `.private` は、32 バイトの seed を Base64 化した `PrivateKey:` を含む形式です。MLDSA44 はアルゴリズム番号 18 の [IETF Internet-Draft](https://datatracker.ietf.org/doc/draft-westerbaan-dnssec-mldsa/)、MTL-ML-DSA-44 は番号 19 の [I-D draft-kaizer-dnsop-ml-dsa-mtl-dnssec-07](https://datatracker.ietf.org/doc/draft-kaizer-dnsop-ml-dsa-mtl-dnssec/) に基づきます。MTL-ML-DSA-44 では各 RRSIG に完全な signed ladder を含めます。
 
 `nsec3-* --sign-zone` は NSEC を生成せず、NSEC3 チェーンを作って署名します。チェーンの型ビットマップには、署名対象 RRset に付く `RRSIG` も含めます。empty non-terminal（配下に名前はあるが、その名前自身にはレコードがない名前）もチェーンに含めますが、委任先の glue と委任配下のデータは署名・ハッシュ化しません。委任の NS は署名せず、DS がある場合だけ署名します。
 
@@ -203,7 +219,7 @@ Key Tag と Digest は未署名ファイルで加工してから親ゾーンに�
 | [`dnssec_corrupt_parent_zone.sh`](scripts/dnssec_corrupt_parent_zone.sh) | 親ゾーンファイルを指定モード（`ds-keytag-mismatch`、`ds-hash-mismatch`、`ds-rrsig-corrupt`）で加工し、入力ファイルを更新する |
 | [`dnssec_nsec_corrupt_zone.sh`](scripts/dnssec_nsec_corrupt_zone.sh) | NSEC/NSEC3 ケースを署名・加工する。型ビットマップ用に `--target-type`、NSEC3 用に `--nsec3-iterations` と `--nsec3-salt` を指定できる。反復回数は既存の `NSEC3PARAM` に従い、なければ 0。既存の `.signed` は `.signed.orig` に退避される |
 | [`dnssec_add_ds_records.py`](scripts/dnssec_add_ds_records.py) | 親ゾーン内の NS 委任を確認し、鍵ディレクトリの `.ds` ファイルから DS を追加する。親ゾーンファイルを直接更新する |
-| [`dnssec_mldsa_keygen.py`](scripts/dnssec_mldsa_keygen.py) | MLDSA44 (DNSSEC アルゴリズム 18) の KSK/ZSK と、KSK の DS を鍵ディレクトリに生成する |
+| [`dnssec_mldsa_keygen.py`](scripts/dnssec_mldsa_keygen.py) | MLDSA44 (18) または MTLMLDSA44 (19) の KSK/ZSK と、KSK の DS を鍵ディレクトリに生成する |
 
 一括生成スクリプトは、任意の作業ディレクトリから次のように実行できます。
 
@@ -215,19 +231,22 @@ PYTHON=.venv/bin/python \
 
 テンプレートの既定の場所はリポジトリの `templates/` です。別の場所を使う場合は `--template-dir DIR`、生成先を指定する場合は `--output-dir DIR` を指定します。相対パスはコマンド実行時のカレントディレクトリを基準に解決し、出力先がなければ作成します。`dnssec_make_error_zonefiles.sh` でも同じオプションを使えます。
 
-独自のテンプレートディレクトリには、`template.<base-zone>.zone`（親）、`template.algorithm.<base-zone>.zone`（通常の子）、`template.optout.algorithm.<base-zone>.zone`（Opt-Out 用の子）を用意してください。親テンプレートには、生成する各アルゴリズムの子ゾーン委任も必要です（`rsasha256`、`ecdsap256sha256`、`ed25519`、`ed448`、`mldsa44`）。Opt-Out 用テンプレートには、`unsigned` という名前の NS 委任を置き、DS は置きません。
+独自のテンプレートディレクトリには、`template.<base-zone>.zone`（親）、`template.algorithm.<base-zone>.zone`（通常の子）、`template.optout.algorithm.<base-zone>.zone`（Opt-Out 用の子）を用意してください。親テンプレートには、生成する各アルゴリズムの子ゾーン委任も必要です（`rsasha256`、`ecdsap256sha256`、`ed25519`、`ed448`、`mldsa44`、`mtlmldsa44`）。Opt-Out 用テンプレートには、`unsigned` という名前の NS 委任を置き、DS は置きません。
 
 `PYTHON` には Python 実行ファイルを指定できます（既定値: `python3`）。鍵ディレクトリは `--key-dir DIR` または環境変数 `DNSSEC_KEY_DIR` で指定でき、オプションが環境変数より優先されます。どちらも未指定の場合は、実行時のカレントディレクトリから見た `../keys` を使います。スクリプト本体と `corrupt_zone.py` はスクリプトの配置場所から検索します。一部の個別スクリプトでは `DNSSEC_ZONE_DIR` でゾーンディレクトリも指定できます。署名には dnspython と cryptography を使います。
 
-`ldns-keygen` が対応していない環境でも MLDSA44 鍵を生成できるよう、dnspython と cryptography を使う `dnssec_mldsa_keygen.py` を用意しています。ゾーン名と出力先を指定すると、KSK（flags 257）と ZSK（flags 256）の `.key` / `.private`、および KSK の SHA-256 `.ds` を作成します。
+`ldns-keygen` が対応していない環境でも MLDSA44 / MTLMLDSA44 鍵を生成できるよう、dnspython と cryptography を使う `dnssec_mldsa_keygen.py` を用意しています。既定のアルゴリズムは18です。`--algorithm 19` を指定すると、KSK（flags 257）と ZSK（flags 256）の `.key` / `.private`、および KSK の SHA-256 `.ds` をアルゴリズム19で作成します。
 
 ```sh
 python=.venv/bin/python
 key_dir=/path/to/keys
-"$python" scripts/dnssec_mldsa_keygen.py example.test --key-directory "$key_dir"
+"$python" scripts/dnssec_mldsa_keygen.py example.test --key-directory "$key_dir/mldsa44"
+"$python" scripts/dnssec_mldsa_keygen.py example.test --algorithm 19 --key-directory "$key_dir/mtlmldsa44"
 ```
 
-`.private` には `Algorithm: 18 (MLDSA44)` と、32 バイトの seed を Base64 化した `PrivateKey:` を記録します。秘密鍵ファイルは所有者だけが読み書きできる権限で作成し、既存ファイルは上書きしません。鍵ローテーションでは新しいファイルを別途管理してください。生成した鍵は署名スクリプトや親ゾーンの DS 追加処理で利用できます。
+同じゾーン名に対して複数アルゴリズムの鍵を生成する場合は、アルゴリズムごとに鍵ディレクトリを分けてください。署名時は対象アルゴリズムのディレクトリを `--key-directory` に指定します。一括生成のようにアルゴリズムごとにゾーン名が異なる場合は、共通の鍵ディレクトリを使えます。
+
+`.private` には選択した番号と名前（18 は `MLDSA44`、19 は `MTLMLDSA44`）および32バイトの seed を Base64 化した `PrivateKey:` を記録します。秘密鍵ファイルは所有者だけが読み書きできる権限で作成し、既存ファイルは上書きしません。鍵ローテーションでは新しいファイルを別途管理してください。生成した鍵は署名スクリプトや親ゾーンの DS 追加処理で利用できます。
 
 `dnssec_make_error_zonefiles.sh` は、NSEC/NSEC3 の型ビットマップ不整合について、A のほか MX と TXT を問い合わせ型にしたゾーンも生成します。NSEC3 のカバー不成立、型ビットマップ不整合、Opt-Out カバー不成立には、次の4種類のパラメーターを使います。
 
@@ -335,4 +354,4 @@ zone:
 
 - 出力ゾーンは意図的に DNSSEC 検証に失敗します。通常利用している本番ゾーンには使用しないでください。
 - `nsec-*` モードでは、変更した NSEC/NSEC3 RRset の RRSIG だけを ZSK で再生成します。それ以外の署名は再計算しません。
-- 署名および RRSIG の再生成は RSASHA256 (8)、ECDSAP256SHA256 (13)、ED25519 (15)、ED448 (16)、MLDSA44 (18) の鍵に対応しています。MLDSA44 の DNSSEC 仕様は IETF Internet-Draft に基づきます。
+- 署名および RRSIG の再生成は RSASHA256 (8)、ECDSAP256SHA256 (13)、ED25519 (15)、ED448 (16)、MLDSA44 (18)、MTLMLDSA44 (19) の鍵に対応しています。MLDSA44 と MTLMLDSA44 はそれぞれ該当する IETF Internet-Draft に基づきます。

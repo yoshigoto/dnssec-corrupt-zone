@@ -1,2 +1,3 @@
 dnspython>=2.9,<3
 cryptography>=47
+pycryptodome>=3.23,<4

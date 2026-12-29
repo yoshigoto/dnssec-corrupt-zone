@@ -1391,13 +1391,37 @@ class CorruptZoneTests(unittest.TestCase):
                     "",
                 ]
             )
+        if algorithm == 19 and isinstance(private_key, mldsa.MLDSA44PrivateKey):
+            raw = private_key.private_bytes_raw()
+            b64 = base64.b64encode(raw).decode("ascii")
+            return "\n".join(
+                [
+                    "Private-key-format: v1.3",
+                    "Algorithm: 19 (MTLMLDSA44)",
+                    f"PrivateKey: {b64}",
+                    "",
+                ]
+            )
         raise ValueError(f"サポート外の鍵: {algorithm}, {type(private_key)}")
 
     @classmethod
     def _write_ldns_key_pair(
         cls, key_dir: Path, domain: str, private_key: corrupt_zone.PrivateKey, flags: int, algorithm: int = 8
     ) -> None:
-        dnskey = dns.dnssec.make_dnskey(private_key.public_key(), algorithm, flags=flags)
+        if algorithm == 19 and isinstance(private_key, mldsa.MLDSA44PrivateKey):
+            public_key = base64.b64encode(
+                private_key.public_key().public_bytes_raw()
+            ).decode("ascii")
+            dnskey = dns.rdata.from_text(
+                corrupt_zone.IN,
+                dns.rdatatype.DNSKEY,
+                f"{flags} 3 19 {public_key}",
+                ORIGIN,
+            )
+        else:
+            dnskey = dns.dnssec.make_dnskey(
+                private_key.public_key(), algorithm, flags=flags
+            )
         key_tag = dns.dnssec.key_id(dnskey)
         base_name = key_dir / f"K{domain}.+{algorithm:03d}+{key_tag:05d}"
         Path(f"{base_name}.key").write_text(

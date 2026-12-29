@@ -9,11 +9,18 @@ from pathlib import Path
 import dns.dnssec
 import dns.exception
 import dns.name
+import dns.rdata
+import dns.rdataclass
+import dns.rdatatype
 from cryptography.hazmat.primitives.asymmetric import mldsa
 
 
-ALGORITHM = dns.dnssec.MLDSA44
-ALGORITHM_NAME = "MLDSA44"
+MLDSA44_ALGORITHM = dns.dnssec.MLDSA44
+MTL_MLDSA44_ALGORITHM = 19
+ALGORITHM_NAMES = {
+    MLDSA44_ALGORITHM: "MLDSA44",
+    MTL_MLDSA44_ALGORITHM: "MTLMLDSA44",
+}
 DEFAULT_TTL = 300
 
 
@@ -22,15 +29,27 @@ def key_file_contents(
     ttl: int,
     flags: int,
     private_key: mldsa.MLDSA44PrivateKey,
+    algorithm: int,
 ) -> tuple[str, str, str, str | None]:
-    dnskey = dns.dnssec.make_dnskey(private_key.public_key(), ALGORITHM, flags=flags)
+    if algorithm not in ALGORITHM_NAMES:
+        raise ValueError(f"Unsupported DNSSEC algorithm: {algorithm}")
+    public_key = base64.b64encode(
+        private_key.public_key().public_bytes_raw()
+    ).decode("ascii")
+    dnskey = dns.rdata.from_text(
+        dns.rdataclass.IN,
+        dns.rdatatype.DNSKEY,
+        f"{flags} 3 {algorithm} {public_key}",
+        origin,
+    )
     key_tag = dns.dnssec.key_id(dnskey)
-    base_name = f"K{origin.to_text()[:-1]}.+{ALGORITHM:03d}+{key_tag:05d}"
+    algorithm_name = ALGORITHM_NAMES[algorithm]
+    base_name = f"K{origin.to_text()[:-1]}.+{algorithm:03d}+{key_tag:05d}"
     public = f"{origin} {ttl} IN DNSKEY {dnskey.to_text()}\n"
     seed = base64.b64encode(private_key.private_bytes_raw()).decode("ascii")
     private = (
         "Private-key-format: v1.3\n"
-        f"Algorithm: {ALGORITHM} ({ALGORITHM_NAME})\n"
+        f"Algorithm: {algorithm} ({algorithm_name})\n"
         f"PrivateKey: {seed}\n"
     )
     ds = None
@@ -50,14 +69,19 @@ def write_exclusive(path: Path, contents: str, mode: int) -> None:
         raise
 
 
-def generate_keys(origin: dns.name.Name, key_directory: Path, ttl: int) -> list[Path]:
+def generate_keys(
+    origin: dns.name.Name,
+    key_directory: Path,
+    ttl: int,
+    algorithm: int = MLDSA44_ALGORITHM,
+) -> list[Path]:
     generated: list[Path] = []
     try:
         for flags in (257, 256):
             while True:
                 private_key = mldsa.MLDSA44PrivateKey.generate()
                 base_name, public, private, ds = key_file_contents(
-                    origin, ttl, flags, private_key
+                    origin, ttl, flags, private_key, algorithm
                 )
                 if (key_directory / f"{base_name}.key") not in generated:
                     break
@@ -97,6 +121,13 @@ def main() -> int:
         default=DEFAULT_TTL,
         help=f"DNSKEY and DS TTL (default: {DEFAULT_TTL})",
     )
+    parser.add_argument(
+        "--algorithm",
+        type=int,
+        choices=ALGORITHM_NAMES,
+        default=MLDSA44_ALGORITHM,
+        help="DNSSEC algorithm number (18: MLDSA44, 19: MTLMLDSA44; default: 18)",
+    )
     arguments = parser.parse_args()
 
     try:
@@ -106,7 +137,9 @@ def main() -> int:
         if not 0 <= arguments.ttl <= 0xFFFFFFFF:
             raise ValueError("TTL must be between 0 and 4294967295")
         arguments.key_directory.mkdir(parents=True, exist_ok=True)
-        generated = generate_keys(origin, arguments.key_directory, arguments.ttl)
+        generated = generate_keys(
+            origin, arguments.key_directory, arguments.ttl, arguments.algorithm
+        )
     except (dns.exception.DNSException, OSError, ValueError) as error:
         parser.error(str(error))
 
