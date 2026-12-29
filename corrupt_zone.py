@@ -23,13 +23,17 @@ import dns.rdtypes.util
 import dns.zone
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, ed448, mldsa, rsa
 
+import mtl_dnssec
+
 IN = dns.rdataclass.IN
+MTL_MLDSA44_ALGORITHM = 19
 SUPPORTED_ALGORITHMS: dict[int, str] = {
     dns.dnssec.RSASHA256: "RSASHA256",
     dns.dnssec.ECDSAP256SHA256: "ECDSAP256SHA256",
     dns.dnssec.ED25519: "ED25519",
     dns.dnssec.ED448: "ED448",
     dns.dnssec.MLDSA44: "MLDSA44",
+    MTL_MLDSA44_ALGORITHM: "MTLMLDSA44",
 }
 DEFAULT_SIGNATURE_LIFETIME = 30 * 24 * 60 * 60
 LDNS_KEY_FILE = re.compile(r"^K(?P<domain>.+)\.\+(?P<algorithm>\d{3})\+(?P<key_tag>\d{5})\.key$")
@@ -307,7 +311,7 @@ def load_private_key(path: Path) -> PrivateKey:
         if algorithm == dns.dnssec.ED448:
             raw = decode_private_bytes(values["PrivateKey"])
             return ed448.Ed448PrivateKey.from_private_bytes(raw)
-        if algorithm == dns.dnssec.MLDSA44:
+        if algorithm in (dns.dnssec.MLDSA44, MTL_MLDSA44_ALGORITHM):
             raw = decode_private_bytes(values["PrivateKey"])
             return mldsa.MLDSA44PrivateKey.from_seed_bytes(raw)
         raise ValueError(f"未対応の鍵アルゴリズムです: {algorithm}")
@@ -403,12 +407,109 @@ def sign_zone_with_ldns_keys(
             iterations=nsec3_iterations, salt=nsec3_salt,
         )
         return 2
+    key_pairs = [
+        (keys.zsk.private_key, keys.zsk.dnskey),
+        (keys.ksk.private_key, keys.ksk.dnskey),
+    ]
+    mtl_keys = [
+        key for key in (keys.zsk, keys.ksk)
+        if key.algorithm == MTL_MLDSA44_ALGORITHM
+    ]
+    if not mtl_keys:
+        dns.dnssec.sign_zone(
+            zone, keys=key_pairs, lifetime=DEFAULT_SIGNATURE_LIFETIME
+        )
+        return 2
+
+    add_signing_dnskeys(zone, (keys.ksk, keys.zsk))
+    standard_key_pairs = [
+        pair for pair in key_pairs if pair[1].algorithm != MTL_MLDSA44_ALGORITHM
+    ]
     dns.dnssec.sign_zone(
-        zone,
-        keys=[(keys.zsk.private_key, keys.zsk.dnskey), (keys.ksk.private_key, keys.ksk.dnskey)],
+        zone, keys=standard_key_pairs, add_dnskey=False,
         lifetime=DEFAULT_SIGNATURE_LIFETIME,
     )
+    inception = int(time.time())
+    for key in mtl_keys:
+        sign_mtl_zone(zone, key, inception, inception + DEFAULT_SIGNATURE_LIFETIME)
     return 2
+
+
+def add_signing_dnskeys(
+    zone: dns.zone.Zone, keys: tuple[LdnsSigningKey, ...]
+) -> None:
+    if zone.origin is None:
+        raise ValueError("ゾーンオリジンがありません")
+    dnskeys = zone.find_rdataset(zone.origin, dns.rdatatype.DNSKEY, create=True)
+    if not dnskeys:
+        soa = zone.get_rdataset(zone.origin, dns.rdatatype.SOA)
+        if soa is None:
+            raise ValueError("DNSKEY を追加するには SOA レコードが必要です")
+        dnskeys.ttl = soa.ttl
+    for key in keys:
+        dnskeys.add(key.dnskey)
+
+
+def mtl_rrsets_for_key(
+    zone: dns.zone.Zone, key: LdnsSigningKey
+) -> list[tuple[dns.name.Name, dns.rdataset.Rdataset]]:
+    if zone.origin is None:
+        raise ValueError("ゾーンオリジンがありません")
+    keyset_types = {
+        dns.rdatatype.DNSKEY,
+        dns.rdatatype.CDS,
+        dns.rdatatype.CDNSKEY,
+    }
+    rrsets = []
+    for owner in authoritative_zone_names(zone):
+        node = zone.get_node(owner)
+        if node is None:
+            continue
+        is_delegation = (
+            owner != zone.origin
+            and node.get_rdataset(IN, dns.rdatatype.NS) is not None
+        )
+        for rdataset in node.rdatasets:
+            if rdataset.rdclass != IN or rdataset.rdtype == dns.rdatatype.RRSIG:
+                continue
+            if is_delegation and rdataset.rdtype != dns.rdatatype.DS:
+                continue
+            is_keyset = rdataset.rdtype in keyset_types
+            if is_keyset != bool(key.flags & 0x0001):
+                continue
+            rrsets.append((owner, rdataset))
+    return rrsets
+
+
+def sign_mtl_zone(
+    zone: dns.zone.Zone,
+    key: LdnsSigningKey,
+    inception: int,
+    expiration: int,
+) -> int:
+    if zone.origin is None:
+        raise ValueError("ゾーンオリジンがありません")
+    if not isinstance(key.private_key, mldsa.MLDSA44PrivateKey):
+        raise ValueError("MTL-ML-DSA-44 の秘密鍵ではありません")
+    signatures = mtl_dnssec.sign_rrsets(
+        mtl_rrsets_for_key(zone, key),
+        key.private_key,
+        key.dnskey,
+        zone.origin,
+        zone.origin,
+        inception,
+        expiration,
+    )
+    changed = 0
+    for owner, signature in signatures:
+        node = zone.get_node(owner)
+        if node is None:
+            raise ValueError(f"署名対象のゾーンノードがありません: {owner}")
+        node.find_rdataset(
+            IN, dns.rdatatype.RRSIG, signature.type_covered, create=True
+        ).add(signature)
+        changed += 1
+    return changed
 
 
 def sign_nsec3_zone(
@@ -443,6 +544,14 @@ def sign_nsec3_zone(
     )
 
     inception = int(time.time())
+    standard_ksks = (
+        [(keys.ksk.private_key, keys.ksk.dnskey)]
+        if keys.ksk.algorithm != MTL_MLDSA44_ALGORITHM else []
+    )
+    standard_zsks = (
+        [(keys.zsk.private_key, keys.zsk.dnskey)]
+        if keys.zsk.algorithm != MTL_MLDSA44_ALGORITHM else []
+    )
     with zone.writer() as txn:
         for owner in authoritative_zone_names(zone):
             node = zone.get_node(owner)
@@ -458,11 +567,16 @@ def sign_nsec3_zone(
                 rrset = dns.rrset.from_rdata(owner, rdataset.ttl, *rdataset)
                 dns.dnssec.default_rrset_signer(
                     txn, rrset, signer=zone.origin,
-                    ksks=[(keys.ksk.private_key, keys.ksk.dnskey)],
-                    zsks=[(keys.zsk.private_key, keys.zsk.dnskey)],
+                    ksks=standard_ksks,
+                    zsks=standard_zsks,
                     inception=inception, lifetime=DEFAULT_SIGNATURE_LIFETIME,
                     origin=zone.origin,
                 )
+    for key in (keys.ksk, keys.zsk):
+        if key.algorithm == MTL_MLDSA44_ALGORITHM:
+            sign_mtl_zone(
+                zone, key, inception, inception + DEFAULT_SIGNATURE_LIFETIME
+            )
 
 
 def find_zsk_dnskey(
@@ -523,15 +637,33 @@ def resign_denial_rrsets(
             continue
         dnskey = find_zsk_dnskey(zone, template.algorithm, template.key_tag)
         absolute_owner = owner.derelativize(zone.origin)  # pyright: ignore
-        signature = dns.dnssec.sign(
-            (absolute_owner, denial_rdataset),
-            private_key,
-            template.signer.derelativize(zone.origin),  # pyright: ignore
-            dnskey,
-            inception=template.inception,
-            expiration=template.expiration,
-            origin=zone.origin,
-        )
+        if template.algorithm == MTL_MLDSA44_ALGORITHM:
+            if not isinstance(private_key, mldsa.MLDSA44PrivateKey):
+                raise ValueError("MTL-ML-DSA-44 の秘密鍵ではありません")
+            signer = (
+                template.signer
+                if template.signer.is_absolute()
+                else template.signer.derelativize(zone.origin)
+            )
+            signature = mtl_dnssec.sign_rrsets(
+                [(absolute_owner, denial_rdataset)],
+                private_key,
+                dnskey,
+                signer,
+                zone.origin,
+                template.inception,
+                template.expiration,
+            )[0][1]
+        else:
+            signature = dns.dnssec.sign(
+                (absolute_owner, denial_rdataset),
+                private_key,
+                template.signer.derelativize(zone.origin),  # pyright: ignore
+                dnskey,
+                inception=template.inception,
+                expiration=template.expiration,
+                origin=zone.origin,
+            )
         original = list(rrsig_rdataset)
         rrsig_rdataset.clear()
         for rrsig in original:

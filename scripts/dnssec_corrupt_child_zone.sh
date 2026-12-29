@@ -18,7 +18,7 @@ fi
 
 python=${PYTHON:-python3}
 key_directory=${DNSSEC_KEY_DIR:-../keys}
-signing_algorithms="rsasha256 ecdsap256sha256 ed25519 ed448 mldsa44"
+signing_algorithms="rsasha256 ecdsap256sha256 ed25519 ed448 mldsa44 mtlmldsa44"
 
 for algorithm in $signing_algorithms; do
 	zone_file="sign.dnskey.error.$algorithm.$base_zone_name"
