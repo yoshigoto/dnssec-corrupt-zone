@@ -240,9 +240,11 @@ PYTHON=.venv/bin/python \
 ```sh
 python=.venv/bin/python
 key_dir=/path/to/keys
-"$python" scripts/dnssec_mldsa_keygen.py example.test --key-directory "$key_dir"
-"$python" scripts/dnssec_mldsa_keygen.py example.test --algorithm 19 --key-directory "$key_dir"
+"$python" scripts/dnssec_mldsa_keygen.py example.test --key-directory "$key_dir/mldsa44"
+"$python" scripts/dnssec_mldsa_keygen.py example.test --algorithm 19 --key-directory "$key_dir/mtlmldsa44"
 ```
+
+同じゾーン名に対して複数アルゴリズムの鍵を生成する場合は、アルゴリズムごとに鍵ディレクトリを分けてください。署名時は対象アルゴリズムのディレクトリを `--key-directory` に指定します。一括生成のようにアルゴリズムごとにゾーン名が異なる場合は、共通の鍵ディレクトリを使えます。
 
 `.private` には選択した番号と名前（18 は `MLDSA44`、19 は `MTLMLDSA44`）および32バイトの seed を Base64 化した `PrivateKey:` を記録します。秘密鍵ファイルは所有者だけが読み書きできる権限で作成し、既存ファイルは上書きしません。鍵ローテーションでは新しいファイルを別途管理してください。生成した鍵は署名スクリプトや親ゾーンの DS 追加処理で利用できます。
 
