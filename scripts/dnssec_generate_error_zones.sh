@@ -175,3 +175,5 @@ for nsec3_profile in iter0.nosalt iter0.saltA1B2 iter1.nosalt iter1.saltA1B2; do
 	[ -z "$nsec3_salt" ] || set -- "$@" --nsec3-salt "$nsec3_salt"
 	sh "$script_dir/dnssec_nsec_corrupt_zone.sh" "$@"
 done
+
+printf '\n%s\n' "Finished generating error zones."
